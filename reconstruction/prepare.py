@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from reconstruction.archive import ROOT, POSITIONS, BACKUP, digest, refs, require
+from reconstruction.context import select_context, summary_provenance
 from ledger import retrospectives as ledger
 
 PIN = "10e9f2a5f27608a42eb02a982eac62f36e8b5364"
@@ -154,15 +155,14 @@ def packet(n, walk, order, members, checked):
                 hashlib.sha1(f"blob {len(raw)}\0".encode()+raw).hexdigest() == oid, filename)
     graph = read(ROOT/"blobs"/m["graphs"][parent]["snapshot"])
     require(graph["sha"] == parent, parent)
-    symbols = {x["qn"] for x in graph["nodes"] if x["file"] in paths}
-    edges = [e for e in graph["edges"] if e[0] in symbols or e[-1] in symbols]
     source = {p:(ROOT/"blobs"/tree[p]["blob"]).read_text() for p in paths if p in tree}
     # Supply the implementation behind the precision option, from the parent only.
     if n == 294:
         module = "exllamav3/modules/block_sparse_mlp.py"
         source[module] = (ROOT/"blobs"/tree[module]["blob"]).read_text()
+    selected, edges, selection = select_context(tree, graph, paths, patch.decode(), source)
     evidence = dict(message=message, diff=patch.decode(), parent_files=source,
-                    parent_paths=sorted(tree), parent_edges=edges[:120])
+                    parent_paths=selected, parent_edges=edges)
     save(ROOT/"author"/f"{n:06}.json",evidence)
     save(ROOT/"parents"/f"{n:06}.json",tree)
     status, reason = REASONS[n]
@@ -173,7 +173,7 @@ def packet(n, walk, order, members, checked):
                 disposition=status, reason=reason, manifest_has_message="task_commit_message" in m, journal_has_sha="sha" in current, attempts=audit, selected=current["run"],
                 verdicts=verdicts, reviewed_by=review["reviewer"], model=prov["model"], artifacts=review["approved_artifacts"],
                 review_sha256=digest((run/"review.json").read_bytes()), packet=prov["packet_manifest_sha256"],
-                blobs=len(keys), graph_edges=len(edges), findings=[x["id"] for x in draft["annotation"]["findings"]],
+                blobs=len(keys), context_selection=selection, findings=[x["id"] for x in draft["annotation"]["findings"]],
                 author_sha256=digest((ROOT/"author"/f"{n:06}.json").read_bytes()))
 
 
@@ -189,6 +189,14 @@ def main():
                   screening=screen(order), manifests=len(members), verified_blobs=len(checked), rows=rows,
                   export=dict(provider=[], student=[], targets=[], redistribution=[]))
     save(ROOT/"audit.json", report)
+    # Never overwrite a user's separate approval file.
+    template = {}
+    for row in rows:
+        review = read(SNAP/row["selected"]/"review.json")
+        template[str(row["position"])] = dict(
+            approved=False, decision_id="", provider="OpenAI", purpose="stage_a_author_only",
+            provenance=summary_provenance(row,review))
+    save(ROOT/"encyclopedia-disabled.template.json", template)
     print(len(rows), "positions,", len(checked), "distinct verified blobs")
 
 

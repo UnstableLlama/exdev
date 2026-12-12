@@ -2,7 +2,7 @@
 import argparse
 import json
 
-from reconstruction.generate import ENDPOINT, ROOT, POSITIONS, digest, encode, plan, require
+from reconstruction.generate import ENDPOINT, ROOT, POSITIONS, digest, encode, plan, options
 
 
 def render(job, directory):
@@ -14,18 +14,15 @@ def render(job, directory):
     prefix = directory / f"{job['position']:06}"
     prefix.with_suffix(".json").write_bytes(wire)
     # Approximate mixed source/JSON content without downloading tokenizer assets.
-    length = len(system) + len(user)
+    length = len(system) + len(user) + len(encode(body["response_format"]).decode())
     estimate = round(length / 3.5)
     settings = {k:v for k,v in body.items() if k != "messages"}
     files = "\n".join(f"- `{p}` ({len(text.encode())} bytes)" for p,text in evidence["parent_files"].items())
-    schema = json.loads(system[system.index('{"student"'):])
-    fields = "\n".join(f"- **{name}** requires " + ", ".join(f"`{k}`" for k in keys)
-                       for name,keys in schema.items())
     output = f"""# Stage A · position {job['position']} · offline review
 
 Nothing was sent. This is the author request. Keep it private. The adjacent
 [{prefix.name}.json]({prefix.name}.json) contains the exact UTF-8 body with no trailing newline.
-Only the message content in the two prompt blocks is sent as prompt text.
+The schema below is transmitted in response_format.
 The HTTP client adds transport headers and reads the bearer credential at runtime.
 
 ```http
@@ -40,16 +37,19 @@ Authorization: Bearer [omitted]
 {json.dumps(settings, indent=2)}
 ```
 
-The model is a preview choice. Account access and model compatibility are unverified.
+The requested model is GPT-6.3 Astra. Project access is unverified.
+Assistance is {job["assistance"]}. Reviewed Encyclopedia enrichment is {"enabled" if job.get("enrichment") else "disabled"}.
 Body length is {len(wire):,} bytes. Body SHA-256 is `{digest(wire)}`.
 The approval hash including historical identity is `{job['key']}`.
 
 ## Input estimate
 
 Approximately **{estimate:,} input tokens** for {length:,} characters across the two
-messages. At 3–4 characters per token the range is {round(length/4):,}–{round(length/3):,}.
+messages and compact response format. At 3–4 characters per token the range is {round(length/4):,}–{round(length/3):,}.
 This offline heuristic excludes chat framing. The {body['max_completion_tokens']:,}-token
-completion ceiling is separate. No usage or cost was incurred.
+completion ceiling is separate. At Standard rates, estimated uncached input costs
+USD {estimate*8/1e6:.4f}. The full completion allowance would add USD {body["max_completion_tokens"]*40/1e6:.4f}.
+No usage or cost was incurred.
 
 ## Evidence in the user message
 
@@ -61,11 +61,10 @@ full parent file contents. The path list does not supply the rest of the tree.
 
 ## Expected output
 
-One JSON object with exactly two nested objects. Every field must be a nonblank
-string. The API is asked for JSON object mode. The local validator enforces
-the field names and checks for some solution leaks. Human review is still required.
-
-{fields}
+The strict schema above separates the developer request from private verification.
+Every acceptance ID must have one corresponding private check. The model recommends
+accept, revise or hold. Only accept enters the human review queue. No output is
+automatically released.
 
 ## Exact system message
 
@@ -92,10 +91,9 @@ The JSON wire body escapes this text once more.
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--position", type=int, choices=POSITIONS, required=True)
-    parser.add_argument("--model", required=True)
+    options(parser)
     args = parser.parse_args()
-    require(args.model.strip() and args.model != "UNSELECTED", "specify a preview model")
-    job = next(j for j in plan(args.model) if j["position"] == args.position)
+    job = next(j for j in plan(args.model,args.assistance,args.reasoning,args.encyclopedia_permits) if j["position"] == args.position)
     print(render(job, ROOT/"preview"), "estimated input tokens")
 
 

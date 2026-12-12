@@ -29,7 +29,11 @@ class ReviewTests(unittest.TestCase):
                                  author_sha256=p.digest(path.read_bytes()), findings=["PRIVATE"]))
             p.save(root/"audit.json",dict(rows=rows))
             with patch.object(g,"ROOT",root), patch("http.client.HTTPSConnection") as connection:
-                job = list(g.plan("example"))[3]
+                job = list(g.plan())[3]
+                self.assertEqual(job["assistance"], "directed")
+                self.assertTrue(job["body"]["response_format"]["json_schema"]["strict"])
+                self.assertIsNone(job["enrichment"])
+                self.assertEqual(len({list(g.plan(assistance=k))[3]["key"] for k in g.LEVELS}),3)
                 preview.render(job, root)
                 connection.assert_not_called()
                 connection.return_value.getresponse.return_value.status = 200

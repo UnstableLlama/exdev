@@ -43,16 +43,52 @@ of scope. The decisions above are conservative manual dispositions. Full ledger
 review, cross-split overlap review, coverage and release decisions remain open.
 Ancestor approval grants no training or export rights.
 
-Only the local mechanical preview is built. Each request contains the message,
-reference diff, parent path list, parent versions of existing changed files and up to 120
-incident parent graph edges. Position 294 also includes the parent sparse MLP
-implementation so the author can verify the precision boundary. Full parent tree maps and content are available
-locally. The preview omits reviewed prose pending permission. It does not provide
-interactive tree access. Before generation either approve a uniform mechanical
-recipe across splits or defer until a reviewed evidence recipe is authorized.
-Never send the audit, full backup, raw transcripts or ledger to the author.
+## Assistance and evidence
+
+Use `--assistance independent` for the request, architecture, constraints and
+observable criteria alone. The default `directed` adds parent resource pointers
+with reasons and investigation suggestions. `guided` requires at least two ordered
+steps and asks for a diagnostic comparison. All three levels leave implementation
+to the student. The level changes the author prompt, schema and request hash.
+
+The author gets the message, diff, existing changed files from the parent and
+a ranked parent neighborhood. At 294 the parent sparse MLP implementation also
+grounds the precision boundary. The score counts added and removed lines, plus
+eight points per extra file and three per extra hunk. Scores through 10 use
+16 paths and 28 edges, through 65 use 40 and 72, and higher scores use 96 and
+160. Keep all supplied source paths. Favor calls, imports, inheritance, cross-file
+links and symbols mentioned in the patch. Both ends of each selected edge must
+resolve to selected parent paths. The private audit records counts and tier.
+A path list does not give the author interactive access to the repository.
+
+`contract.py` builds the strict JSON Schema for the API and local validator.
+Student criteria have unique IDs. Each maps to one private check with evidence,
+procedure, parent and reference expectations and execution environment.
+The private review records reasons and groundedness, leakage and scope flags.
+Only a consistent `accept` reaches the human review queue. `revise` and `hold`
+go to quarantine. Final review must cover semantics, hidden solution hints,
+historical scope and actual execution. No automated release follows.
+
+## Reviewed Encyclopedia material
+
+Disabled by default. Preparation writes a private, denied template at
+`data/stage-a/encyclopedia-disabled.template.json`. This file cannot authorize
+export. Keep decisions in a separate private copy. Each entry binds the target,
+selected attempt, author model, reviewer and date, draft, packet and review
+hashes, and field. Only `annotation.summary` can be included. A separate
+documented OpenAI authoring decision must approve the exact text for historical
+relevance, rights and provider use before recording its decision ID and setting
+`approved` to true. Retrieval approval alone is insufficient.
+
+The optional `--encyclopedia-permits PATH` requires the complete pilot mapping.
+Missing approvals, mismatched provenance and altered artifacts fail closed.
+Only the approved summary is added to model evidence. Provenance stays in the
+local request identity and accounting records. Live use also requires the
+permit file SHA-256 in `encyclopedia_permits_sha256` in the spend approval.
+No permission extends to student context, targets, training or redistribution.
+Do not send the audit, backup, raw transcripts, private reviews or ledger.
 Retain ATTRIBUTION.md, LICENSES/exllamav3-MIT.txt and applicable additional
-notices for any authorized export.
+notices for any authorized export. Freeze a uniform approved recipe across splits.
 
 ## Reproduce from the repository root
 
@@ -65,38 +101,56 @@ git clone --bare --single-branch --no-tags https://github.com/turboderp-org/exll
 python3 -m pip install --target data/stage-a/lib zstandard==0.23.0
 PYTHONPATH=data/stage-a/lib python3 -m reconstruction.archive "$WALK_ARCHIVE"
 python3 -m reconstruction.prepare
-python3 -m reconstruction.generate --dry-run --model gpt-5-2025-08-07
-python3 -m reconstruction.preview --position 294 --model gpt-5-2025-08-07
+python3 -m reconstruction.generate --dry-run --estimate-rates 8000 40000
+python3 -m reconstruction.preview --position 294
 python3 -m unittest discover -s reconstruction -v
 ```
 
-The example model is a preview choice only. The preview writes a readable
-request and exact HTTP body under `data/stage-a/preview/`. Token counts are
-character-based estimates. Neither preview nor dry run needs credentials.
-The four historical tests require the local upstream clone.
+Inspect the private audit, parents, author inputs and dry-run report under
+`data/stage-a/`. The preview writes readable Markdown and the exact JSON body
+under `preview/`. It estimates input from message and schema character counts.
+No credentials are needed. Four source inspection tests require the local clone.
 
-Inspect `audit.json`, `parents/`, `author/` and `dry-run.json` under the cache.
-The dry run makes no network calls. Supply a pinned `--model` to bind the request
-hashes. Optional `--estimate-rates INPUT OUTPUT` takes integer nanodollars per
-token (1 USD per million tokens equals 1,000 nUSD per token). No price or
-account is assumed. The adapter targets OpenAI Chat Completions with JSON mode.
-Model compatibility, credentials, account, credits and rates remain unverified.
+## GPT-6.3 Astra · documentation checked 2026-12-12
+
+OpenAI documents [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+for [Chat Completions and Responses](https://developers.openai.com/api/docs/changelog).
+This runner uses `POST /v1/chat/completions` with strict structured outputs,
+`store=false`, model `gpt-6.3-astra` and no fallback. The model ID is an alias.
+The returned model is recorded. Fixed `--reasoning` settings are low, medium
+(default), high, xhigh and max. Persistent reasoning in Responses omits the
+fixed effort. This runner uses independent synchronous requests only.
+
+[Text pricing](https://developers.openai.com/api/docs/pricing) in USD per million tokens
+
+| Standard context | Input | Cached input | Output | Cache write 30 min / 12 h |
+| --- | ---: | ---: | ---: | ---: |
+| Up to 272,000 input tokens | 8 | 0.40 | 40 | 10 / 20 |
+| Above 272,000, entire request | 16 | 0.80 | 60 | 20 / 40 |
+
+Batch is half Standard and Fast is twice Standard. Neither is requested.
+`--estimate-rates` takes integer nanodollars per token. Use 8000 and 40000 for
+short Standard uncached text. The live cap check rejects rates below those
+and blocks requests whose conservative input allowance exceeds 272,000.
+Flat-rate estimates exclude cache savings and any extra service charges.
+Verify project access, actual terms and applicable rates before spending.
+No authenticated account access or generation was tested.
 
 ## Live controls
 
 No approval file is provided. Live dispatch requires `--live APPROVAL_JSON`,
-the same pinned model, and OPENAI_API_KEY in the environment. The private
+the same Astra model, and OPENAI_API_KEY in the environment. The private
 approval must specify the SHA-256 of audit.json as `audit_sha256`, a nonempty
 `approved_hashes` list from the dry run, `rates_nusd_per_token` as two positive
 integers and a positive integer `cap_nusd`. It must explicitly affirm
-`authorize_spend`, `billing_verified`, `terms_verified`,
+`authorize_spend`, `astra_access_verified`, `billing_verified`, `terms_verified`,
 `mechanical_export_approved` and `defect_and_split_review_complete`. Review the
 actual account, project, grant expiry, price tiers and endpoint first. Holds and
 exclusions cannot be overridden by that file.
 
 The budget covers the local charges directory across resumptions. Use conservative
 maximum applicable rates. The batch reserves request bytes plus 1,024 framing
-tokens and 3,000 completion tokens per job before sending. This is a local
+tokens and 8,000 completion tokens including reasoning per job before sending. This is a local
 estimate. Enforce a provider cap independently. Usage-based costs use configured
 flat rates and omit discounts. An exclusive lock guards concurrent launches.
 Workers default to three. Each job is checkpointed before dispatch. Existing
