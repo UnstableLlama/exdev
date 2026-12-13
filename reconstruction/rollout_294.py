@@ -4,6 +4,9 @@ can enter the model context. A matching blob is sufficient for exact replay.
 Any other edit goes to review. Never import or execute generated Python.
 """
 import argparse
+import ctypes
+import sys
+import threading
 import difflib
 import getpass
 import hashlib
@@ -89,7 +92,7 @@ def run(student, original, out, send):
         tmp.replace(out / "trajectory.json")
 
     save()
-    for _ in range(6):
+    for turn in range(1, 7):
         if record["cost_usd"] >= 0.04:
             break
         payload = dict(model=MODEL, messages=messages, tools=TOOLS, max_tokens=2048,
@@ -97,12 +100,26 @@ def run(student, original, out, send):
                                  "max_price": {"prompt": 0.15, "completion": 0.50, "request": 0}})
         if len(json.dumps(payload, ensure_ascii=False).encode()) > 58000:
             break
-        result = send(payload)
+        print(f"Request {turn}/6: waiting for Gemma (180s socket timeout)...", flush=True)
+        done = threading.Event()
+
+        def progress(stop):
+            elapsed = 0
+            while not stop.wait(15):
+                elapsed += 15
+                print(f"Still waiting for OpenRouter ({elapsed}s)...", flush=True)
+
+        threading.Thread(target=progress, args=(done,), daemon=True).start()
+        try:
+            result = send(payload)
+        finally:
+            done.set()
         usage = result.get("usage") or {}
         record["usage"].append(dict(id=result.get("id"), provider=result.get("provider"),
                                     model=result.get("model"), usage=usage))
         record["cost_usd"] += float(usage.get("cost") or 0)
         save()
+        print(f"Reply {turn}: recorded spend ${record['cost_usd']:.6f}", flush=True)
         if result.get("model") != MODEL or usage.get("cost") is None:
             raise RuntimeError("Unexpected model or missing billing information")
         choice = result["choices"][0]
@@ -137,6 +154,7 @@ def run(student, original, out, send):
                     raise ValueError
             except (KeyError, ValueError, TypeError):
                 reply = "Invalid operation. Read the file first and use an exact unique match."
+            print("Tool:", call.get("function", {}).get("name"), flush=True)
             messages.append(dict(role="tool", tool_call_id=call["id"], content=reply))
         save()
     patch = "".join("".join(difflib.unified_diff(original[p].splitlines(True),
@@ -147,16 +165,119 @@ def run(student, original, out, send):
     return record
 
 
-if __name__ == "__main__":
+def mac_keychain(secret=None):
+    """Use the login keychain without putting the key in process arguments."""
+    lib = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+    service, account = b"exdev.openrouter", b"OPENROUTER_API_KEY"
+    ptr, size = ctypes.c_void_p, ctypes.c_uint32
+    prefix = [ptr, size, ctypes.c_char_p, size, ctypes.c_char_p]
+    args = (None, len(service), service, len(account), account)
+    if secret is not None:
+        data = secret.encode()
+        add = lib.SecKeychainAddGenericPassword
+        add.argtypes = prefix + [size, ctypes.c_char_p, ptr]
+        status = add(*args, len(data), data, None)
+        if status:
+            raise RuntimeError(f"Keychain save failed ({status}). No request sent")
+        return
+    find = lib.SecKeychainFindGenericPassword
+    find.argtypes = prefix + [ctypes.POINTER(size), ctypes.POINTER(ptr), ptr]
+    length, data = size(), ptr()
+    status = find(*args, ctypes.byref(length), ctypes.byref(data), None)
+    if status == -25300:  # errSecItemNotFound
+        return None
+    if status:
+        raise RuntimeError(f"Keychain read failed ({status}). No request sent")
+    try:
+        return ctypes.string_at(data, length.value).decode()
+    finally:
+        free = lib.SecKeychainItemFreeContent
+        free.argtypes = [ptr, ptr]
+        free(None, data)
+
+
+def get_key():
+    key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if key:
+        return key
+    if sys.platform != "darwin":
+        raise SystemExit("Set OPENROUTER_API_KEY before running.")
+    key = mac_keychain()
+    if key:
+        print("Using saved OpenRouter key.")
+        return key
+    if not sys.stdin.isatty():
+        raise SystemExit("Run --setup-key once in a Mac terminal.")
+    key = getpass.getpass("Paste OpenRouter key once to save in Mac Keychain "
+                          "(hidden), then press Enter: ").strip()
+    if not key or not key.isascii() or not key.isprintable() or " " in key:
+        raise SystemExit("Invalid key format. Nothing saved.")
+    mac_keychain(key)
+    print("Saved in Mac Keychain as exdev.openrouter.")
+    return key
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--live", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--live", action="store_true")
+    mode.add_argument("--status", action="store_true", help="Inspect the last attempt offline")
+    mode.add_argument("--setup-key", action="store_true", help="Set up access without running inference")
     args = parser.parse_args()
+    if args.setup_key:
+        get_key()
+        print("OpenRouter key available locally. No request sent.")
+        return
+    root = BASE / "rollouts/000294"
+    previous = sorted(p for p in root.glob("openrouter-*")
+                      if p.name.split("-")[-1].isdigit())
+    previous.sort(key=lambda p: int(p.name.split("-")[-1]))
+    number = 1
+    if previous:
+        last = previous[-1]
+        number = int(last.name.split("-")[-1]) + 1
+        print("Existing attempt:", last)
+        try:
+            saved = json.loads((last / "trajectory.json").read_text())
+            status = saved["status"]
+            print(f"Status: {status} | recorded replies: {len(saved['usage'])} | "
+                  f"recorded spend: ${float(saved['cost_usd']):.6f}")
+        except (OSError, ValueError, KeyError, TypeError):
+            status = "unknown"
+            print("No readable checkpoint. Existing files will be preserved.")
+        if (last / "student.diff").exists():
+            print("Patch:", last / "student.diff")
+        if status in ("review", "exact_reference_match_pending_review"):
+            print("Generation finished. No new request sent.")
+            return
+        print("A previous request may still be running or have been billed.")
+    elif args.status:
+        print("No existing attempt.")
+    if args.status:
+        return
     student, files = inputs()
     print("Parent files verified.", MODEL)
-    if args.live:
-        key = os.environ.get("OPENROUTER_API_KEY") or getpass.getpass("OpenRouter API key: ")
-        if not key:
-            raise SystemExit("No key supplied")
-        out = BASE / "rollouts/000294/openrouter-001"
+    if not args.live:
+        return
+    if previous:
+        print("Check OpenRouter Activity before retrying. A new attempt starts from scratch.")
+        if input("Type RETRY to start a separate paid attempt, or Enter to stop: ").strip() != "RETRY":
+            print("Stopped without sending a request.")
+            return
+    key = get_key()
+    out = root / f"openrouter-{number:03d}"
+    try:
         out.mkdir(parents=True, exist_ok=False)
-        run(student, files, out, lambda payload: api(payload, key))
+    except FileExistsError:
+        raise SystemExit("Another run created this attempt. No request sent.")
+    print("Saving to", out, flush=True)
+    run(student, files, out, lambda payload: api(payload, key))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        raise SystemExit("\nStopped. No automatic retry. Run --status to inspect saved work.")
+    except (OSError, RuntimeError, http.client.HTTPException) as exc:
+        raise SystemExit(f"Stopped: {exc}. Run --status to inspect saved work.")
