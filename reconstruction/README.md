@@ -1,5 +1,9 @@
 # Stage A pilot · 12 December 2026
 
+The default backend is [native Codex](native.md). Live generation is pending
+terms, included-usage controls and model availability. Start with the offline
+position 294 preview. The API backend requires explicit selection.
+
 The design and run files are pinned to exdev `10e9f2a`. The December backup
 journal has 1,187 approved entries and points to 1,188 next. The pinned Git
 journal stops at 347. The 52 separately archived batches contain 1,291 manifests
@@ -101,17 +105,21 @@ git clone --bare --single-branch --no-tags https://github.com/turboderp-org/exll
 python3 -m pip install --target data/stage-a/lib zstandard==0.23.0
 PYTHONPATH=data/stage-a/lib python3 -m reconstruction.archive "$WALK_ARCHIVE"
 python3 -m reconstruction.prepare
-python3 -m reconstruction.generate --dry-run --estimate-rates 8000 40000
+python3 -m reconstruction.generate --dry-run --position 294 --workers 1
 python3 -m reconstruction.preview --position 294
 python3 -m unittest discover -s reconstruction -v
 ```
 
 Inspect the private audit, parents, author inputs and dry-run report under
-`data/stage-a/`. The preview writes readable Markdown and the exact JSON body
-under `preview/`. It estimates input from message and schema character counts.
+`data/stage-a/`. The native preview writes Markdown, argv, stdin and schema
+under `preview/codex/`. It estimates input from message and schema character counts.
 No credentials are needed. Four source inspection tests require the local clone.
 
-## GPT-6.3 Astra · documentation checked 2026-12-12
+## Optional API backend · documentation checked 2026-12-12
+
+Explicitly pass `--backend api` to generate or preview for this adapter only.
+Its dry run accepts `--estimate-rates 8000 40000`. The API preview contains
+the exact JSON body under `preview/`. Approval hashes differ by backend.
 
 OpenAI documents [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
 for [Chat Completions and Responses](https://developers.openai.com/api/docs/changelog).
@@ -136,11 +144,11 @@ Flat-rate estimates exclude cache savings and any extra service charges.
 Verify project access, actual terms and applicable rates before spending.
 No authenticated account access or generation was tested.
 
-## Live controls
+## API live controls
 
 No approval file is provided. Live dispatch requires `--live APPROVAL_JSON`,
 the same Astra model, and OPENAI_API_KEY in the environment. The private
-approval must specify the SHA-256 of audit.json as `audit_sha256`, a nonempty
+approval must specify `backend` as `api`, the SHA-256 of audit.json as `audit_sha256`, a nonempty
 `approved_hashes` list from the dry run, `rates_nusd_per_token` as two positive
 integers and a positive integer `cap_nusd`. It must explicitly affirm
 `authorize_spend`, `astra_access_verified`, `billing_verified`, `terms_verified`,

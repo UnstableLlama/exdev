@@ -122,7 +122,9 @@ class GenerationTests(unittest.TestCase):
                 patch("sys.argv",["generate"]), patch.object(g,"run") as run:
             g.main()
             run.assert_not_called()
-            self.assertEqual(g.read(self.root/"dry-run.json")["requests_sent"],0)
+            report = g.read(self.root/"codex-dry-run.json")
+            self.assertEqual(report["requests_sent"],0)
+            self.assertEqual(report["workers"],3)
 
 
 if __name__ == "__main__":

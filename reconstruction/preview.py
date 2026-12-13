@@ -2,7 +2,7 @@
 import argparse
 import json
 
-from reconstruction.generate import ENDPOINT, ROOT, POSITIONS, digest, encode, plan, options
+from reconstruction.generate import ENDPOINT, ROOT, POSITIONS, digest, encode, selected_jobs, options, native
 
 
 def render(job, directory):
@@ -88,13 +88,59 @@ The JSON wire body escapes this text once more.
     return estimate
 
 
+def render_native(job, directory):
+    request = native.spec(job["body"])
+    directory.mkdir(parents=True, exist_ok=True)
+    prefix = directory / f"{job['position']:06}"
+    raw = request["stdin"].encode()
+    prefix.with_suffix(".stdin.txt").write_bytes(raw)
+    prefix.with_suffix(".schema.json").write_text(json.dumps(request["schema"]))
+    prefix.with_suffix(".json").write_bytes(encode(request))
+    estimate = round((len(request["stdin"]) + len(json.dumps(request["schema"]))) / 3.5)
+    prefix.with_suffix(".md").write_text(f"""# Position {job['position']} · native Codex pilot
+
+Offline preparation only. No authorization, model turn or paid fallback.
+Use a fresh temporary directory and one ephemeral process per assignment.
+The login must be ChatGPT. Requested model is GPT-6.3 Astra with medium reasoning.
+Assistance is {job['assistance']}. Encyclopedia enrichment is {"enabled" if job['enrichment'] else "disabled"}.
+The native CLI supplies its own system context. The author instructions below
+are part of stdin. The schema is a separate file passed to the CLI.
+
+Estimated {estimate:,} tokens for stdin and schema at 3.5 characters per token.
+CLI framing and reasoning are additional. No API price is applied.
+Request key `{job['key']}`. Stdin SHA-256 `{digest(raw)}`.
+
+## Argument vector
+
+```json
+{json.dumps(request['argv'],indent=2)}
+```
+
+## Required output
+
+```json
+{json.dumps(request['schema'],indent=2)}
+```
+
+## Exact stdin
+
+```text
+{request['stdin']}```
+""")
+    return estimate
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--position", type=int, choices=POSITIONS, required=True)
     options(parser)
     args = parser.parse_args()
-    job = next(j for j in plan(args.model,args.assistance,args.reasoning,args.encyclopedia_permits) if j["position"] == args.position)
-    print(render(job, ROOT/"preview"), "estimated input tokens")
+    job, = selected_jobs(args)
+    if args.backend == "codex":
+        estimate = render_native(job, ROOT/"preview"/"codex")
+    else:
+        estimate = render(job, ROOT/"preview")
+    print(estimate, "estimated input tokens")
 
 
 if __name__ == "__main__":

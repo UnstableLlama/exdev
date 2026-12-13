@@ -11,6 +11,7 @@ import re
 
 from reconstruction.prepare import ROOT, POSITIONS, REASONS, digest, read, require, save
 
+from reconstruction import native
 from reconstruction.context import enrichment
 from reconstruction.contract import MODEL, EFFORTS, LEVELS, prompt, schema, validate
 
@@ -23,6 +24,7 @@ def encode(value):
 
 
 def options(parser):
+    parser.add_argument("--backend", choices=("codex","api"), default="codex")
     parser.add_argument("--model", choices=[MODEL], default=MODEL)
     parser.add_argument("--assistance", choices=LEVELS, default="directed")
     parser.add_argument("--reasoning", choices=EFFORTS, default="medium")
@@ -56,8 +58,17 @@ def plan(model=MODEL, assistance="directed", reasoning="medium", permits=None):
                         "name":"stage_a_v2","strict":True,"schema":schema(assistance)}),
                     messages=[dict(role="system", content=prompt(assistance)), dict(role="user", content=raw.decode())])
         key = digest(encode([ENDPOINT, row["target"], row["packet"], provenance, body]))
-        yield dict(position=n, assistance=assistance, enrichment=provenance, key=key, disposition=REASONS[n][0], body=body,
+        yield dict(packet=row["packet"], position=n, assistance=assistance, enrichment=provenance, key=key, disposition=REASONS[n][0], body=body,
                    target=row["target"], parent=row["parent"], input_bytes=len(encode(body)))
+
+
+def selected_jobs(args):
+    jobs = list(plan(args.model,args.assistance,args.reasoning,args.encyclopedia_permits))
+    if args.position is not None:
+        jobs = [j for j in jobs if j["position"] == args.position]
+    if args.backend == "codex":
+        return [native.bind(j) for j in jobs]
+    return [dict(j,backend="api") for j in jobs]
 
 
 def request(body):
@@ -157,11 +168,20 @@ def main():
     mode.add_argument("--live", type=Path, metavar="APPROVAL_JSON")
     options(p)
     p.add_argument("--estimate-rates", nargs=2, type=int, metavar=("INPUT_NUSD", "OUTPUT_NUSD"))
+    p.add_argument("--position", type=int, choices=POSITIONS)
     p.add_argument("--workers", type=int, default=3)
     args = p.parse_args()
-    jobs = list(plan(args.model,args.assistance,args.reasoning,args.encyclopedia_permits))
+    jobs = selected_jobs(args)
+    require(1 <= args.workers <= 8, "worker count")
     if not args.live:
         rows = [{k:v for k,v in j.items() if k!="body"} for j in jobs]
+        if args.backend == "codex":
+            require(not args.estimate_rates, "no API rates for ChatGPT")
+            save(ROOT/"codex-dry-run.json",dict(backend="codex",requests_sent=0,rows=rows,
+                 workers=args.workers,model=MODEL,reasoning="medium",assistance=args.assistance))
+            for row in rows:
+                print(row["position"],row["disposition"],row["input_bytes"],row["key"][:12])
+            return
         if args.estimate_rates:
             require(min(args.estimate_rates) > 0, "rates must be positive")
             for row in rows:
@@ -176,11 +196,21 @@ def main():
     if args.encyclopedia_permits is not None:
         require(config.get("encyclopedia_permits_sha256") == digest(args.encyclopedia_permits.read_bytes()),
                 "enrichment release missing")
+    require(config.get("backend") == args.backend, "backend approval mismatch")
+    require(config["audit_sha256"] == digest((ROOT/"audit.json").read_bytes()), "audit changed")
+    require(all(config.get(k) is True for k in ("terms_verified","mechanical_export_approved",
+            "defect_and_split_review_complete")), "approval incomplete")
+    if args.backend == "codex":
+        summary = native.run(jobs,config,args.workers,ROOT/"codex-runs")
+        print(summary["tokens"], "unknown usage", summary["unknown_usage"])
+        if summary["unscheduled"] or any(r["status"] != "generated_pending_review"
+                for r in summary["rows"] if r["key"] in config["approved_hashes"]):
+            raise SystemExit("Stopped. Inspect private Codex checkpoints before continuing.")
+        return
     require(config.get("astra_access_verified") is True, "verify project access to Astra")
     require(os.getenv("OPENAI_API_KEY"), "model and API key required")
-    require(config["audit_sha256"] == digest((ROOT/"audit.json").read_bytes()), "audit changed")
-    require(all(config.get(k) is True for k in ("authorize_spend","billing_verified","terms_verified",
-            "mechanical_export_approved","defect_and_split_review_complete")), "approval incomplete")
+    require(config.get("authorize_spend") is True and config.get("billing_verified") is True,
+            "paid API approval incomplete")
     rates = config["rates_nusd_per_token"]
     require(rates[0] >= 8000 and rates[1] >= 40000, "below Standard rates")
     require(all(j["input_bytes"] + 1024 <= 272000 for j in jobs), "review long-context pricing")
