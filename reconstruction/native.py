@@ -12,7 +12,10 @@ from pathlib import Path
 from reconstruction.contract import MODEL, validate
 from reconstruction.prepare import digest, read, require, save
 
-VERSION = "codex-cli 0.167.0"
+# Keep the teacher's PATH-resolved Codex independent of the reconstruction runtime.
+RELEASE = "0.177.3"
+VERSION = f"codex-cli {RELEASE}"
+EXECUTABLE = str(Path.home() / ".local" / "opt" / f"codex-{RELEASE}" / "bin" / "codex")
 DISABLED = ("apps", "plugins", "hooks", "shell_tool", "unified_exec", "shell_snapshot",
             "shell_snapshot_v2", "browser_use", "computer_use", "view_image", "multi_agent",
             "multi_agent_v2", "memories", "skill_search", "skill_mcp_dependency_install",
@@ -29,7 +32,7 @@ LIMIT = re.compile(r"usage.limit|rate.limit|quota|out.of.credits|insufficient.cr
 
 
 def command():
-    args = ["codex", "exec", "--ephemeral", "--ignore-user-config", "--strict-config",
+    args = [EXECUTABLE, "exec", "--ephemeral", "--ignore-user-config", "--strict-config",
             "--skip-git-repo-check", "--sandbox", "read-only", "--model", MODEL,
             "--json", "--color", "never", "--output-schema", "schema.json",
             "--output-last-message", "result.json"]
@@ -63,13 +66,14 @@ def environment():
 
 def preflight():
     def probe(*args):
-        return subprocess.run(["codex",*args], env=environment(), capture_output=True,
+        return subprocess.run([EXECUTABLE,*args], env=environment(), capture_output=True,
                               timeout=30, check=True, text=True)
-    require(probe("--version").stdout.strip() == VERSION, "review Codex CLI version")
+    actual = probe("--version").stdout.strip()
+    require(actual == VERSION, f"Expected {VERSION} at {EXECUTABLE}, found {actual}")
     login = probe("login","status")
     require("Logged in using ChatGPT" in login.stdout + login.stderr, "ChatGPT login required")
     models = json.loads(probe("debug","models").stdout)["models"]
-    require(any(m["slug"] == MODEL and any(v["effort"] == "medium"
+    require(any(m["slug"] == MODEL and m.get("visibility") == "list" and any(v["effort"] == "medium"
                 for v in m["supported_reasoning_levels"]) for m in models),
             "GPT-6.3 Astra medium absent from Codex catalog. No substitution.")
 

@@ -3,11 +3,30 @@
 ## Readiness on December 12, 2026
 
 The offline pilot is position 294 with one worker. The general default is three
-workers. No dataset generation or subscription inference was started. The local
-CLI reported `codex-cli 0.167.0` and ChatGPT authentication. Login status alone
-does not verify the Pro tier or remaining allowance. The refreshed
-`codex debug models` catalog did not list `gpt-6.3-astra`. No other model was
-selected. Public API availability does not establish Codex entitlement.
+workers. Live generation remains paused. On December 12, 2026, Codex 0.177.3
+reported ChatGPT authentication. Both the bundled catalog and the refreshed
+catalog listed `gpt-6.3-astra` with medium reasoning. Catalog visibility does
+not prove successful inference, the Pro tier or remaining allowance.
+
+### Dedicated reconstruction CLI
+
+Install the native executable from the [OpenAI 0.177.3 release](https://github.com/openai/codex/releases/tag/rust-v0.177.3)
+at `~/.local/opt/codex-0.177.3/bin/codex`. The macOS ARM64 archive used here is
+`codex-aarch64-apple-darwin.tar.gz`, SHA-256
+`f6b0aa9a547a3e51c160103e7bc75d5070842e8986d9b134b52d25ee4b70ba34`.
+Keep the teacher walk's PATH installation and version check at 0.167.0.
+Reconstruction resolves the versioned path from the home directory and uses
+that absolute path for the version, login, model catalog and every exec process.
+A missing binary or version mismatch stops preflight without a PATH fallback.
+The version and argv contribute to the native request key. Regenerate dry runs
+and review new keys after changing the executable.
+
+Run these checks without starting a model turn.
+
+```sh
+"$HOME/.local/opt/codex-0.177.3/bin/codex" debug models --bundled
+python3 -c 'from reconstruction.native import preflight; preflight()'
+```
 
 ### Terms and included usage
 

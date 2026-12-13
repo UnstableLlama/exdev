@@ -86,6 +86,41 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(run.call_count,3)
         self.assertFalse(list(self.root.glob("*.json")))
 
+    def test_reconstruction_executable_and_preflight(self):
+        binary = str(Path.home()/".local/opt/codex-0.177.3/bin/codex")
+        self.assertEqual(native.command()[:2], [binary, "exec"])
+        self.assertEqual(native.spec(self.jobs[0]["body"])["version"], "codex-cli 0.177.3")
+        catalog = {"models":[{"slug":g.MODEL,"visibility":"list",
+                              "supported_reasoning_levels":[{"effort":"medium"}]}]}
+        with patch.object(native.subprocess, "run") as run:
+            run.side_effect = [CompletedProcess([],0,s,"") for s in
+                               ("codex-cli 0.177.3","Logged in using ChatGPT",json.dumps(catalog))]
+            native.preflight()
+            self.assertEqual([c.args[0] for c in run.call_args_list],
+                             [[binary,"--version"],[binary,"login","status"],[binary,"debug","models"]])
+
+    def test_teacher_version_or_missing_binary_never_falls_back(self):
+        with patch.object(native.subprocess,"run") as run:
+            run.return_value = CompletedProcess([],0,"codex-cli 0.167.0","")
+            with self.assertRaisesRegex(ValueError,"0.177.3"):
+                native.preflight()
+            run.assert_called_once()
+            run.reset_mock()
+            run.side_effect = FileNotFoundError()
+            with self.assertRaises(FileNotFoundError):
+                native.preflight()
+            run.assert_called_once()
+
+    def test_hidden_or_wrong_effort_is_unavailable(self):
+        for visibility, effort in (("hide","medium"),("list","high")):
+            catalog = {"models":[{"slug":g.MODEL,"visibility":visibility,
+                                  "supported_reasoning_levels":[{"effort":effort}]}]}
+            with patch.object(native.subprocess,"run") as run:
+                run.side_effect = [CompletedProcess([],0,s,"") for s in
+                                   (native.VERSION,"Logged in using ChatGPT",json.dumps(catalog))]
+                with self.assertRaisesRegex(ValueError,"absent"):
+                    native.preflight()
+
     def test_fresh_process_and_preview(self):
         dirs = []
         def simulated(args,**kwargs):
@@ -96,6 +131,7 @@ class NativeTests(unittest.TestCase):
             self.assertEqual((root/"schema.json").read_bytes(),(self.root/"000294.schema.json").read_bytes())
             self.assertNotIn("OPENAI_API_KEY",kwargs["env"])
             self.assertNotIn("CODEX_API_KEY",kwargs["env"])
+            self.assertEqual(args[0],native.EXECUTABLE)
             self.assertIn("--ephemeral",args)
             self.assertIn('forced_login_method="chatgpt"',args)
             self.assertNotIn("resume",args)
