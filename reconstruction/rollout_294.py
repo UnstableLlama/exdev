@@ -4,6 +4,7 @@ can enter the model context. A matching blob is sufficient for exact replay.
 Any other edit goes to review. Never import or execute generated Python.
 """
 import argparse
+import fcntl
 import ctypes
 import sys
 import threading
@@ -75,7 +76,29 @@ def api(payload, key):
         conn.close()
 
 
-def run(student, original, out, send):
+def apply_call(call, files, seen):
+    try:
+        fn = call["function"]
+        args = json.loads(fn["arguments"])
+        path = args["path"]
+        current = files[path]
+        if fn["name"] == "repo_read":
+            seen.add(path)
+            reply = current
+        elif fn["name"] == "replace_text" and path in seen:
+            old, new = args["old"], args["new"]
+            if not old or current.count(old) != 1:
+                raise ValueError
+            files[path] = current.replace(old, new, 1)
+            reply = "Applied."
+        else:
+            raise ValueError
+    except (KeyError, ValueError, TypeError):
+        reply = "Invalid operation. Read the file first and use an exact unique match."
+    return reply
+
+
+def run(student, original, out, send, saved=None):
     files = original.copy()
     seen = set()
     messages = [
@@ -86,21 +109,63 @@ def run(student, original, out, send):
     record = dict(model=MODEL, position=294, parent_blobs=BLOBS, messages=messages,
                   usage=[], status="incomplete", cost_usd=0.0)
 
+    if saved is not None:
+        if (saved.get("model") != MODEL or saved.get("position") != 294 or
+                saved.get("parent_blobs") != BLOBS or saved["messages"][:2] != messages):
+            raise RuntimeError("Assignment or parent changed. Preserved original")
+        record = saved
+        messages = record["messages"]
+        it = iter(messages[2:])
+        for msg in it:
+            if msg.get("role") != "assistant" or not msg.get("tool_calls"):
+                raise RuntimeError("Unexpected checkpoint message. Original preserved")
+            for call in msg["tool_calls"]:
+                reply = apply_call(call, files, seen)
+                if next(it, None) != dict(role="tool", tool_call_id=call["id"], content=reply):
+                    raise RuntimeError("Tool replay mismatch. Original preserved")
+        print("Replayed saved edits and reads locally.", flush=True)
+
+    def matches():
+        return (seen == set(files) and blob(files[MODEL_FILE]) == TARGET
+                and files[MLP] == original[MLP])
+
     def save():
         tmp = out / "partial.json"
         tmp.write_text(json.dumps(record, indent=2, ensure_ascii=False))
         tmp.replace(out / "trajectory.json")
 
+    if matches():
+        record["status"] = "exact_patch_pending_review"
     save()
-    for turn in range(1, 7):
+    for turn in range(len(record["usage"]) + 1, 9):
+        if matches():
+            record["status"] = "exact_patch_pending_review"
+            print("Verified exact patch. No further generation needed.")
+            break
         if record["cost_usd"] >= 0.04:
             break
-        payload = dict(model=MODEL, messages=messages, tools=TOOLS, max_tokens=2048,
+        # Preserve full observations on disk. Avoid paying repeatedly for
+        # unchanged reads. Record exactly which wire messages were shortened.
+        wire = []
+        repeated = {}
+        first = {}
+        for i, item in enumerate(messages):
+            if item["role"] == "tool" and len(item["content"]) > 512:
+                text = item["content"]
+                if text in first:
+                    repeated[str(i)] = first[text]
+                    item = dict(item, content=f"Unchanged from message {first[text]} above. "
+                                "Use that file content and proceed with replace_text.")
+                else:
+                    first[text] = i
+            wire.append(item)
+        payload = dict(model=MODEL, messages=wire, tools=TOOLS, max_tokens=2048,
                        provider={"require_parameters": True, "data_collection": "deny",
                                  "max_price": {"prompt": 0.15, "completion": 0.50, "request": 0}})
-        if len(json.dumps(payload, ensure_ascii=False).encode()) > 58000:
+        if len(json.dumps(payload, ensure_ascii=False).encode()) > 100000:
+            print("Context limit reached.")
             break
-        print(f"Request {turn}/6: waiting for Gemma (180s socket timeout)...", flush=True)
+        print(f"Request {turn}/8: waiting for Gemma (180s socket timeout)...", flush=True)
         done = threading.Event()
 
         def progress(stop):
@@ -116,7 +181,7 @@ def run(student, original, out, send):
             done.set()
         usage = result.get("usage") or {}
         record["usage"].append(dict(id=result.get("id"), provider=result.get("provider"),
-                                    model=result.get("model"), usage=usage))
+                                    model=result.get("model"), usage=usage, repeated_reads=repeated))
         record["cost_usd"] += float(usage.get("cost") or 0)
         save()
         print(f"Reply {turn}: recorded spend ${record['cost_usd']:.6f}", flush=True)
@@ -136,26 +201,13 @@ def run(student, original, out, send):
                     record["status"] = "exact_reference_match_pending_review"
             break
         for call in calls:
-            try:
-                fn = call["function"]
-                args = json.loads(fn["arguments"])
-                path = args["path"]
-                current = files[path]
-                if fn["name"] == "repo_read":
-                    seen.add(path)
-                    reply = current
-                elif fn["name"] == "replace_text" and path in seen:
-                    old, new = args["old"], args["new"]
-                    if not old or current.count(old) != 1:
-                        raise ValueError
-                    files[path] = current.replace(old, new, 1)
-                    reply = "Applied."
-                else:
-                    raise ValueError
-            except (KeyError, ValueError, TypeError):
-                reply = "Invalid operation. Read the file first and use an exact unique match."
+            reply = apply_call(call, files, seen)
             print("Tool:", call.get("function", {}).get("name"), flush=True)
             messages.append(dict(role="tool", tool_call_id=call["id"], content=reply))
+        if matches():
+            record["status"] = "exact_patch_pending_review"
+            save()
+            break
         save()
     patch = "".join("".join(difflib.unified_diff(original[p].splitlines(True),
                     files[p].splitlines(True), "a/" + p, "b/" + p)) for p in files)
@@ -229,10 +281,16 @@ def main():
         print("OpenRouter key available locally. No request sent.")
         return
     root = BASE / "rollouts/000294"
+    lock = None
+    if args.live:
+        root.mkdir(parents=True, exist_ok=True)
+        lock = (root / ".rollout.lock").open("a")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     previous = sorted(p for p in root.glob("openrouter-*")
                       if p.name.split("-")[-1].isdigit())
     previous.sort(key=lambda p: int(p.name.split("-")[-1]))
     number = 1
+    saved = None
     if previous:
         last = previous[-1]
         number = int(last.name.split("-")[-1]) + 1
@@ -243,14 +301,15 @@ def main():
             print(f"Status: {status} | recorded replies: {len(saved['usage'])} | "
                   f"recorded spend: ${float(saved['cost_usd']):.6f}")
         except (OSError, ValueError, KeyError, TypeError):
+            saved = None
             status = "unknown"
             print("No readable checkpoint. Existing files will be preserved.")
         if (last / "student.diff").exists():
             print("Patch:", last / "student.diff")
-        if status in ("review", "exact_reference_match_pending_review"):
+        if status in ("review", "exact_reference_match_pending_review", "exact_patch_pending_review"):
             print("Generation finished. No new request sent.")
             return
-        print("A previous request may still be running or have been billed.")
+        print("Existing files will be preserved.")
     elif args.status:
         print("No existing attempt.")
     if args.status:
@@ -259,19 +318,27 @@ def main():
     print("Parent files verified.", MODEL)
     if not args.live:
         return
-    if previous:
-        print("Check OpenRouter Activity before retrying. A new attempt starts from scratch.")
-        if input("Type RETRY to start a separate paid attempt, or Enter to stop: ").strip() != "RETRY":
-            print("Stopped without sending a request.")
-            return
-    key = get_key()
+    if previous and saved is None and any(last.iterdir()):
+        raise RuntimeError("Damaged checkpoint. No requests sent")
+    key = None
+
+    def send(payload):
+        nonlocal key
+        if key is None:
+            key = get_key()
+        return api(payload, key)
+
     out = root / f"openrouter-{number:03d}"
     try:
         out.mkdir(parents=True, exist_ok=False)
     except FileExistsError:
         raise SystemExit("Another run created this attempt. No request sent.")
     print("Saving to", out, flush=True)
-    run(student, files, out, lambda payload: api(payload, key))
+    try:
+        run(student, files, out, send, saved)
+    finally:
+        if not any(out.iterdir()):
+            out.rmdir()
 
 
 if __name__ == "__main__":
